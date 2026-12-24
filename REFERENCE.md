@@ -2,8 +2,8 @@
 title: pandoc-embedz
 section: 1
 header: User Manual
-footer: pandoc-embedz 1.0.0
-date: 2026-08-14
+footer: pandoc-embedz 1.1.0
+date: 2026-12-24
 ---
 
 # NAME
