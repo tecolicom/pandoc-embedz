@@ -502,6 +502,21 @@ pandoc-embedz -s report.tex -c config/base.yaml -o build/report.tex
 設定ファイルは `---` で区切られた複数の YAML ドキュメントをサポートし、
 論理的なグループ分けが可能です。
 
+# DOCUMENT METADATA
+
+**embedz.require**
+:   定義ファイル、またはそのリスト。文書より先に embedz ブロックを処理して定義を
+    使えるようにする。ファイル中のパスは、そのファイルのあるディレクトリからの
+    相対パスになる。
+
+**embedz-preview**
+:   各ブロックの結果をプログラムに渡す（`-M embedz-preview=true`）。ブロックは、その属性と
+    `data-pos`（入力の `sourcepos` 拡張による）、`data-status`（`ok` または `error`）を
+    持つ `Div` になり、生成された Markdown かエラーメッセージが 1 つの `RawBlock` として
+    入る。失敗したブロックがあっても、ほかのブロックの処理は続く。メタデータの `lang` と
+    違う言語の部分は除く。テンプレートは Jinja2 のサンドボックスで実行し、SQL は
+    読み出しだけを許す。
+
 # ENVIRONMENT
 
 **PANDOC_EMBEDZ_DEBUG**

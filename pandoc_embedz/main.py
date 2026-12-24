@@ -178,6 +178,10 @@ USAGE:
 Standalone rendering (Markdown, LaTeX, etc.):
     pandoc-embedz --standalone template.tex --config config/base.yaml -o output.tex
 
+Results of the blocks for a program, as text with their positions (JSON):
+    pandoc -f commonmark_x+sourcepos -t json --filter pandoc-embedz \\
+        -M embedz-preview=true input.md
+
 OPTIONS:
     -h, --help            Show this help message
     -v, --version         Show version information
@@ -262,7 +266,7 @@ def main() -> None:
 
     # Defer to Pandoc filter mode
     filter_module = _filter_module()
-    filter_module.pf.run_filter(filter_module.process_embedz)
+    filter_module.pf.run_filter(filter_module.process_embedz, prepare=filter_module.prepare)
 
 
 if __name__ == '__main__':  # pragma: no cover

@@ -48,6 +48,20 @@ DEFAULT_FORMAT = 'csv'
 # ─────────────────────────────────────────────────────────────────────────────
 # SQL Query Support
 
+# Whether a query may only read (embedz-preview): others can delete the data and
+# write files (ATTACH, VACUUM INTO).
+READ_ONLY = False
+
+_READ_ACTIONS = (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ,
+                 sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE)
+
+def _restrict(conn: sqlite3.Connection) -> None:
+    """Allow nothing but reading from now on when READ_ONLY is set."""
+    if READ_ONLY:
+        conn.set_authorizer(lambda action, arg, *_: sqlite3.SQLITE_OK if (
+            action in _READ_ACTIONS or (action == sqlite3.SQLITE_PRAGMA and arg == 'table_info')
+        ) else sqlite3.SQLITE_DENY)
+
 def _apply_sql_query(df: pd.DataFrame, query: str, table_name: str = 'data') -> list[dict[str, Any]]:
     """Apply SQL query to DataFrame using in-memory SQLite"""
     return _apply_sql_query_multi({table_name: df}, query)
@@ -61,6 +75,7 @@ def _apply_sql_query_multi(tables: dict[str, pd.DataFrame], query: str) -> list[
         for table_name, df in tables.items():
             df.to_sql(table_name, conn, index=False, if_exists='replace')
 
+        _restrict(conn)
         cursor = conn.cursor()
         cursor.execute(query)
         rows = cursor.fetchall()
@@ -180,6 +195,7 @@ def _load_sqlite(source: str | StringIO, **kwargs) -> list[dict[str, Any]]:
     # Use sqlite-utils if available (cleaner API)
     if SqliteUtilsDatabase is not None:
         db = SqliteUtilsDatabase(source)
+        _restrict(db.conn)
         if query:
             # Execute query and convert to dicts using column names
             cursor = db.execute(query)
@@ -191,6 +207,7 @@ def _load_sqlite(source: str | StringIO, **kwargs) -> list[dict[str, Any]]:
     # Fallback to standard sqlite3
     conn = sqlite3.connect(source)
     conn.row_factory = sqlite3.Row
+    _restrict(conn)
 
     try:
         cursor = conn.cursor()

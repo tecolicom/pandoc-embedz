@@ -5,6 +5,7 @@ This filter allows you to embed data from various formats (CSV, TSV, JSON, YAML,
 into your Markdown documents using Jinja2 template syntax within code blocks.
 """
 
+import contextlib
 import os
 import sys
 from collections.abc import Callable
@@ -14,6 +15,7 @@ import pandas as pd
 import panflute as pf
 import yaml
 from jinja2 import Environment, FunctionLoader, TemplateNotFound
+from jinja2.sandbox import SandboxedEnvironment
 
 # Use regex module if available (supports Unicode properties like \p{P})
 # Falls back to standard re module
@@ -25,6 +27,7 @@ except ImportError:
     REGEX_MODULE = 're'
 
 # Import from local modules
+from . import data_loader
 from .config import (
     SAVED_TEMPLATES,
     deep_merge_dicts,
@@ -36,6 +39,7 @@ from .config import (
     validate_config,
 )
 from .data_loader import _load_embedz_data
+from .document import find_blocks, read_document, required_files, select_language
 
 # Debug mode controlled by environment variable
 DEBUG = os.getenv('PANDOC_EMBEDZ_DEBUG', '').lower() in ('1', 'true', 'yes')
@@ -302,6 +306,28 @@ def _filter_regex_search(value: str, pattern: str,
     return match.group(0) if match else ''
 
 
+def use_sandbox() -> None:
+    """Render templates in the sandbox of Jinja2, and only read by SQL.
+
+    For documents which are only looked at (``embedz-preview``): without it a
+    template can run any program, and a query can write files.
+    """
+    global GLOBAL_ENV
+    data_loader.READ_ONLY = True
+    if not isinstance(GLOBAL_ENV, SandboxedEnvironment):
+        GLOBAL_ENV = _make_jinja_env(SandboxedEnvironment)
+
+
+def _make_jinja_env(cls: type[Environment] = Environment) -> Environment:
+    env = cls(loader=FunctionLoader(load_template_from_saved))
+    # Register custom filters
+    env.filters['to_dict'] = _filter_to_dict
+    env.filters['raise'] = _filter_raise
+    env.filters['regex_replace'] = _filter_regex_replace
+    env.filters['regex_search'] = _filter_regex_search
+    return env
+
+
 def _get_jinja_env() -> Environment:
     """Get or create global Jinja2 Environment with access to saved templates
 
@@ -310,12 +336,7 @@ def _get_jinja_env() -> Environment:
     """
     global GLOBAL_ENV
     if GLOBAL_ENV is None:
-        GLOBAL_ENV = Environment(loader=FunctionLoader(load_template_from_saved))
-        # Register custom filters
-        GLOBAL_ENV.filters['to_dict'] = _filter_to_dict
-        GLOBAL_ENV.filters['raise'] = _filter_raise
-        GLOBAL_ENV.filters['regex_replace'] = _filter_regex_replace
-        GLOBAL_ENV.filters['regex_search'] = _filter_regex_search
+        GLOBAL_ENV = _make_jinja_env()
     return GLOBAL_ENV
 
 def _render_template(template_str: str, context: dict[str, Any]) -> str:
@@ -480,7 +501,8 @@ def _process_template_references(
     # Save named template
     template_name = config.get('name')
     if template_name:
-        if template_name in SAVED_TEMPLATES:
+        # The same definition again, as of a file which is also given to Pandoc, is fine
+        if SAVED_TEMPLATES.get(template_name, template_part) != template_part:
             sys.stderr.write(f"Warning: Overwriting template '{template_name}'\n")
         SAVED_TEMPLATES[template_name] = template_part
         _debug("Saved template '%s'", template_name)
@@ -1028,6 +1050,114 @@ def print_error_info(
     sys.stderr.write(f"{'='*60}\n\n")
 
 
+def render_block(elem: pf.CodeBlock, info: dict[str, Any] | None = None) -> str | None:
+    """Render an embedz code block into text
+
+    Args:
+        elem: Code block to render
+        info: Filled with the state of the processing, for print_error_info
+
+    Returns:
+        Rendered text, or None for a block with definitions only
+    """
+    info = info if info is not None else {}
+    text = elem.text.strip()
+
+    # Step 1: Parse and merge configuration
+    _debug("Step 1: Parsing configuration")
+    config, template_part, data_part = _parse_and_merge_config(elem, text)
+    info.update(config=config, template_part=template_part, data_part=data_part)
+
+    # Step 2: Process template references (save/load)
+    _debug("Step 2: Processing template references")
+    template_part = _process_template_references(config, template_part)
+    info.update(template_part=template_part)
+
+    # Steps 3-7: Shared pipeline
+    result, data_file, has_header = _execute_embedz_pipeline(
+        config, template_part, data_part
+    )
+    info.update(data_file=data_file, has_header=has_header)
+    return result
+
+
+def print_block_error(e: Exception, info: dict[str, Any]) -> None:
+    """Print the error of render_block"""
+    print_error_info(
+        e, info.get('template_part', 'N/A'), info.get('config', {}),
+        info.get('data_file'), info.get('has_header', True), info.get('data_part')
+    )
+
+
+def load_definitions(path: str, metadata: dict[str, Any] | None = None) -> None:
+    """Process the embedz blocks of a file for their definitions
+
+    The output of the blocks, and the rest of the file, are not used.
+    Paths in the file are relative to its directory.
+
+    With the metadata of a document (``embedz-preview``), only the parts in its
+    language are used, and a block which fails is a warning: what the
+    document needs may still be there.
+    """
+    _debug("Loading definitions from %s", path)
+    for line, elem in find_blocks(read_document(path), metadata):
+        info: dict[str, Any] = {}
+        try:
+            with contextlib.chdir(os.path.dirname(path) or '.'):
+                render_block(elem, info)
+        except Exception as e:  # a template may raise anything
+            if metadata is not None:
+                sys.stderr.write(f"[pandoc-embedz] Warning: {path}, line {line}: {e}\n")
+                continue
+            if isinstance(e, KNOWN_EXCEPTIONS):
+                sys.stderr.write(f"[pandoc-embedz] Error in {path}, line {line}\n")
+                print_block_error(e, info)
+            raise
+
+
+def preview_metadata(doc: pf.Doc | None) -> dict[str, Any] | None:
+    """What the preview uses of the metadata, or None without ``embedz-preview``"""
+    if doc is None or not doc.get_metadata('embedz-preview'):
+        return None
+    return {'lang': doc.get_metadata('lang')}
+
+
+def preview_result(elem: pf.CodeBlock, metadata: dict[str, Any]) -> pf.Div:
+    """The result of a block for a program, as text which is not parsed
+
+    Returns:
+        A Div with the identifier, classes and attributes of the block, among
+        them ``data-pos`` of the ``sourcepos`` extension, and ``data-status``:
+        ``ok`` or ``error``.  It has one RawBlock with the Markdown made, or
+        the message of the error.
+    """
+    attributes = dict(elem.attributes)
+    source = {k: v for k, v in attributes.items() if k != 'data-pos'}
+    block = pf.CodeBlock(select_language(elem.text + '\n', metadata),
+                         classes=['embedz'], attributes=source)
+    try:
+        status, text = 'ok', render_block(block) or ''
+    except Exception as e:  # a template may raise anything
+        status, text = 'error', str(e) or type(e).__name__
+    return pf.Div(pf.RawBlock(text, format='markdown'), identifier=elem.identifier,
+                  classes=list(elem.classes), attributes={**attributes, 'data-status': status})
+
+
+def prepare(doc: pf.Doc) -> None:
+    """Load the files of 'embedz: require:' in the metadata of the document"""
+    metadata = preview_metadata(doc)
+    if metadata is not None:
+        use_sandbox()
+    try:
+        for path in required_files({'embedz': doc.get_metadata('embedz')}):
+            load_definitions(path, metadata)
+    except KNOWN_EXCEPTIONS as e:
+        sys.stderr.write(f"[pandoc-embedz] Error: embedz.require: {e}\n")
+        if os.environ.get('PYTEST_CURRENT_TEST'):
+            raise
+        sys.exit(1)
+
+
 def process_embedz(elem: pf.Element, doc: pf.Doc) -> pf.Element | list[pf.Element] | None:
     """Process code blocks with .embedz class
 
@@ -1044,30 +1174,18 @@ def process_embedz(elem: pf.Element, doc: pf.Doc) -> pf.Element | list[pf.Elemen
     if 'embedz' not in elem.classes:
         return elem
 
-    text = elem.text.strip()
+    metadata = preview_metadata(doc)
+    if metadata is not None:
+        return preview_result(elem, metadata)
+
     _debug("=" * 60)
     _debug("Processing embedz code block")
 
-    # Initialize variables for error handling
-    config: dict[str, Any] = {}
-    template_part = 'N/A'
-    data_part: str | None = None
-    data_file: str | None = None
-    has_header = True
+    # State of the processing for error handling
+    info: dict[str, Any] = {}
 
     try:
-        # Step 1: Parse and merge configuration
-        _debug("Step 1: Parsing configuration")
-        config, template_part, data_part = _parse_and_merge_config(elem, text)
-
-        # Step 2: Process template references (save/load)
-        _debug("Step 2: Processing template references")
-        template_part = _process_template_references(config, template_part)
-
-        # Steps 3-6: Shared pipeline
-        result, data_file, has_header = _execute_embedz_pipeline(
-            config, template_part, data_part
-        )
+        result = render_block(elem, info)
 
         _debug("Processing complete")
         _debug("=" * 60)
@@ -1083,7 +1201,7 @@ def process_embedz(elem: pf.Element, doc: pf.Doc) -> pf.Element | list[pf.Elemen
 
     except KNOWN_EXCEPTIONS as e:
         # Handle known exceptions with detailed error info
-        print_error_info(e, template_part, config, data_file, has_header, data_part)
+        print_block_error(e, info)
         # In test environment, raise exception; otherwise exit
         if os.environ.get('PYTEST_CURRENT_TEST'):
             raise

@@ -511,6 +511,22 @@ pandoc-embedz -s report.tex -c config/base.yaml -o build/report.tex
 Config files support multiple YAML documents separated by `---` for
 logical grouping.
 
+# DOCUMENT METADATA
+
+**embedz.require**
+:   A file, or a list of files, whose embedz blocks are processed before the
+    document for their definitions. Paths in a file are relative to its
+    directory.
+
+**embedz-preview**
+:   Give the result of each block to a program (`-M embedz-preview=true`). The
+    block becomes a `Div` with its attributes, `data-pos` (with the
+    `sourcepos` extension of the input) and `data-status` (`ok` or `error`),
+    which has one `RawBlock` with the Markdown made or the message of the
+    error. A block which fails does not stop the others. Parts in a language
+    other than `lang` of the metadata are left out. Templates run in the
+    sandbox of Jinja2, and SQL can only read.
+
 # ENVIRONMENT
 
 **PANDOC_EMBEDZ_DEBUG**

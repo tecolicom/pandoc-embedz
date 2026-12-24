@@ -602,6 +602,24 @@ global:
 ```
 ````
 
+### Required Files
+
+The definitions shared by several documents (templates, macros, global
+variables) can be kept in another file, named in the front matter:
+
+```yaml
+---
+embedz:
+  require:
+    - common.md
+---
+```
+
+The `embedz` blocks of these files are processed before the document, for
+their definitions only: their output and the rest of the files are not used.
+The names are relative to the current directory in filter mode, and the paths
+in each file are relative to the directory of that file.
+
 ### Comments in CSV/TSV/SSV
 
 Lines starting with `#` are treated as comments and skipped by default. Blank lines are also ignored. The `comment` parameter controls behavior: `line` (default), `head`, `inline`, or `none`.
@@ -665,6 +683,45 @@ pandoc-embedz -s report.md -c config/base.yaml -c config/latex.yaml
 Config files support multiple YAML documents separated by `---` for logical grouping.
 
 > See `man pandoc-embedz` for details on stdin behavior, multi-document YAML, and config merging.
+
+## Results for Programs
+
+With `embedz-preview` in the metadata, the filter gives the result of each block
+to a program, such as a viewer or an editor, instead of making it a part of
+the document. Pandoc finds the blocks, and its `sourcepos` extension tells
+where each one is:
+
+```bash
+pandoc -f commonmark_x+sourcepos -t json --filter pandoc-embedz -M embedz-preview=true chapter.md
+```
+
+```json
+{"t": "Div", "c": [
+  ["", ["embedz"], [["data-pos", "chapter.md@10:1-14:1"], ["as", "list"], ["data-status", "ok"]]],
+  [{"t": "RawBlock", "c": ["markdown", "- one\n- two\n"]}]]}
+```
+
+- Each `embedz` block becomes a `Div` with the identifier, classes and
+  attributes of the block, and one `RawBlock` in it.
+- `data-pos` is the position in the input as Pandoc gives it, from the start
+  to just after the end (`LINE:COLUMN-LINE:COLUMN`); a block in a list or a
+  quote has several, separated by `;`.
+- `data-status` is `ok` or `error`. The `RawBlock` has the Markdown made, as
+  it is and not parsed, or the message of the error. It is empty for a block
+  with definitions only.
+- A block which fails does not stop the others. A definition which fails in
+  a required file is a warning.
+- When the front matter has `lang`, parts in another language (`::: en` or
+  `::: {.en}` to `:::` for `lang: ja`) in the blocks and in the required files
+  are left out.
+- Templates run in the sandbox of Jinja2 and SQL can only read, so that looking
+  at a document does not run a program in it or change a file.
+
+A version without `embedz-preview` ignores it, and has none of these limits: a
+program which looks at documents of others has to check that
+`pandoc-embedz --help` has the word. It should also give the filter to Pandoc
+by its absolute path, because Pandoc takes a file of that name in the current
+directory first.
 
 ## Best Practices
 
